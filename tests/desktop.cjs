@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+let application;
+(async()=>{
+ const {dependency}=await import('../scripts/dependencies.mjs');const {_electron}=require(dependency('playwright'));
+ const data=path.resolve('artifacts/desktop-data-'+Date.now());await fs.mkdir(data,{recursive:true});
+ const {makeSeed}=await import('../src/seed.mjs');await fs.writeFile(path.join(data,'journal.json'),JSON.stringify(makeSeed()));
+ const executablePath=process.argv[2]||path.resolve('release/win-unpacked/Battlebook Champions.exe');
+ const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
+ const launch=async()=>{application=await _electron.launch({executablePath,args:['--battlebook-data='+data],env,timeout:90000});const page=await application.firstWindow();page.setDefaultTimeout(20000);await page.getByRole('heading',{name:'Trainer HQ.',exact:true}).waitFor();return page;};
+ let page=await launch();assert.equal(await page.locator('.team-card').count(),2);
+ await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Pokédex & items',exact:true}).click();await page.getByText('● REFERENCE STORED OFFLINE',{exact:true}).waitFor();
+ const spriteRecord=await page.evaluate(async()=>{const r=indexedDB.open('battlebook.reference',1);const db=await new Promise(resolve=>r.onsuccess=()=>resolve(r.result));const q=db.transaction('pokemon').objectStore('pokemon').get('tyranitar');return new Promise(resolve=>q.onsuccess=()=>resolve({size:q.result.spriteBlob.size,moves:q.result.moves.length}));});assert.ok(spriteRecord.size>1000);assert.ok(spriteRecord.moves>10);
+ await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Overview',exact:true}).click();
+ await page.locator('.team-card').first().getByRole('button',{name:'Log win',exact:true}).click();await page.getByText('Win logged for Sandstorm.',{exact:false}).waitFor();
+ await page.getByRole('navigation').getByRole('button',{name:'Match history',exact:true}).click();await page.locator('.match-row').first().click();await page.getByRole('dialog').getByText('Opponent team notebook',{exact:false}).click();await page.getByRole('dialog').getByLabel('Pokémon',{exact:true}).first().fill('Pelipper');await page.getByRole('dialog').getByLabel('Revealed move 1',{exact:true}).first().fill('Hurricane');await page.getByRole('dialog').getByLabel('Your team: battle notes',{exact:true}).fill('Desktop persisted own-team review');await page.getByRole('dialog').getByLabel('Opponent team: battle notes',{exact:true}).fill('Desktop persisted opponent-team review');await page.getByRole('dialog').getByLabel('Battle queue',{exact:true}).selectOption('Ranked');await page.getByRole('dialog').getByLabel('Your rank at match time',{exact:true}).fill('Great Ball');await page.getByRole('dialog').getByLabel('Ranked season',{exact:true}).fill('M-8');await page.getByRole('dialog').getByLabel('Battle format',{exact:true}).selectOption('Doubles');await page.getByRole('button',{name:'Save battle',exact:true}).click();await page.getByText('Journal updated.',{exact:false}).waitFor();
+ const saved=JSON.parse(await fs.readFile(path.join(data,'journal.json'),'utf8'));assert.equal(saved.teams[0].benchSlots.length,4);assert.equal(saved.teams[0].bench.length,1);assert.equal(saved.matches.length,1);assert.equal(saved.matches[0].enemy[0].moves[0],'Hurricane');assert.equal(saved.matches[0].ownTeamNotes,'Desktop persisted own-team review');assert.equal(saved.matches[0].enemyTeamNotes,'Desktop persisted opponent-team review');assert.equal(saved.matches[0].queue,'Ranked');assert.equal(saved.matches[0].season,'M-8');
+ await application.close();application=null;
+ page=await launch();assert.equal(await page.locator('.team-card').count(),2);await page.getByRole('navigation').getByRole('button',{name:'Matchup study',exact:true}).click();await page.getByRole('button',{name:/Pelipper/}).waitFor();
+ await page.screenshot({path:'artifacts/desktop-executable.png',fullPage:true});await application.close();application=null;
+ console.log('PASS: packaged Windows app launches, IPC saves a match and revealed opponent moves, relaunch preserves results and seeds exactly once. Tested executable: '+executablePath);
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await application?.close();});
